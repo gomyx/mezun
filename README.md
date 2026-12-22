@@ -1,90 +1,61 @@
 # mezun
 
-mezun is a TypeScript utility that inspects YAML documents for doc end issues and returns a precise exit code.
+SQL migration ordering checker: mezun verifies that database migration files form a clean, repeatable sequence before anyone applies them.
 
-mezun - doc end for YAML documents, in TypeScript
+## Merge accidents
 
-## More docs
+Two developers each add migration number 0042 on separate branches, both pass review and the merge is clean because the filenames differ. The database that already ran one of them never runs the other. Timestamps as prefixes reduce the chance but introduce ordering surprises of their own.
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
-
-## Getting it
+## Usage
 
 ```sh
-npm install github:gomyx/mezun
+mezun db/migrations
+mezun --applied applied.txt db/migrations
+mezun --base origin/main --strict db/migrations
 ```
 
-Single file, standard library only. Works on Node 20 or newer.
+The second form compares the folder with a list of versions already applied to an environment. The third looks at what a branch adds relative to its target.
 
-## Running it
+## Checks
 
-```sh
-npx mezun sample.yaml
-```
+- Duplicate or skipped version numbers.
+- A new migration that sorts before one already applied.
+- Applied files whose checksum has since changed.
+- Missing down scripts where the project convention requires them.
+- Statements that cannot run inside a transaction mixed with ones that can.
 
-From code:
+## Risky statements
 
-```ts
-import { run } from "./index";
+Some statements are valid and still dangerous on a busy table. Adding an index without the concurrent option blocks writes, adding a column with a volatile default rewrites the table and renaming a column breaks the application instances still running the old code. mezun reports these as warnings with the safer two step alternative.
 
-process.exitCode = run(["--write", "sample.yaml"]);
-```
+## Dialect
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+Parsing is aimed at PostgreSQL and uses its own grammar library, so dollar quoted function bodies and comments are handled properly instead of being split on semicolons. MySQL and SQLite are supported for the ordering checks only.
 
-## Flags
+## Never connects
 
-| Option | Effect |
-|---|---|
-| `--silent` | suppress output; rely on the exit code |
-| `-` | read from stdin |
-| `--limit N` | inspect at most N documents |
+No database connection is made and no credentials are needed. The applied list is a plain text file you can export from whatever bookkeeping table your migration runner keeps. This keeps the check cheap enough to run on every pull request.
 
-## Motivation
+## Waivers
 
-It is easy to assume this is solved. It is not: anchors and aliases can expand exponentially (the billion laughs pattern), while a document can hold several streams separated by ---.
+A comment at the top of a file, `-- mezun: allow rewrite reason`, silences one warning for that migration. The reason is mandatory and appears in the report, so that the decision stays visible to the next reader.
 
-## What it catches
+## Renumbering
 
-- Tabs are not allowed for indentation, only spaces.
-- YAML 1.1 and 1.2 disagree on octal literals and boolean spellings.
-- Merge keys (<<) are a 1.1 extension that some 1.2 parsers drop.
+`mezun renumber` moves the files introduced by your branch to follow the newest one on the base, preserving their relative order, and updates references in a manifest if there is one. It refuses to touch any file that appears in the applied list.
 
-## Questions
+## Exit status
 
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
+The command exits with 0 if the sequence is sound, 1 for errors and 2 if only warnings were found under `--strict`.
 
-**How big can inputs be?**
-Inputs are processed document by document, so size is bounded by disk, not memory.
+## Naming
 
+Files must start with digits followed by an underscore and a short description, and the pattern can be changed with `--name-pattern` for projects with a different convention. Stray files such as editor backups are listed so they are not picked up by a runner that loads everything in the folder.
 
-## Helping out
+## Seeds and data changes
 
-Patches with a fixture are easy to merge.
+Files that only move rows are held to a different standard from files that change structure. A large update without batching is flagged because it holds locks for as long as it runs and can fill the write ahead log.
 
-## Notes on YAML documents
+## Baseline for old projects
 
-Anchors and aliases can expand exponentially (the billion laughs pattern). A document can hold several streams separated by ---. Tabs are not allowed for indentation, only spaces. YAML 1.1 and 1.2 disagree on octal literals and boolean spellings. Merge keys (<<) are a 1.1 extension that some 1.2 parsers drop. The Norway problem: unquoted NO, off and y become booleans under YAML 1.1.
-
-## Sample output
-
-```
-mezun [note] document #1: anchors and aliases can expand exponentially (the billion la
-mezun [repair] document #2: a document can hold several streams separated by ---
-mezun [note] document #3: tabs are not allowed for indentation, only spaces
-mezun [pass] document #4: YAML 1.1 and 1.2 disagree on octal literals and boolean spel
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Ambiguity is reported, never guessed. Flags only, no config file. Strict by default, with flags to loosen.
-
-## History
-
-- v0.1.0: initial tagged release.
+`--since 0100` limits statement analysis to files numbered after that point, so years of history do not produce hundreds of warnings on the first day. Ordering checks still cover everything.
